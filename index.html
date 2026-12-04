@@ -332,7 +332,16 @@ header.away{transform:translateY(-100%);opacity:0;visibility:hidden;pointer-even
 .hero{position:relative;isolation:isolate;overflow:hidden;margin-top:-73px;min-height:100vh;min-height:100svh;display:flex;align-items:center}
 /* Full-bleed background video (with the still frame underneath as a fallback) */
 .stage-media{position:absolute;inset:0;z-index:-2;background:var(--mist) url("images/hero.jpg") 50% 22%/cover no-repeat}
-.stage-media video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 22%}
+.stage-media video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 22%;opacity:0;transition:opacity .8s}
+/* The video stays invisible until it is actually playing, so a phone that
+   won't autoplay (Low Power Mode, data saver) never shows a player or play
+   button: the still frame behind it shows instead. */
+.stage-media video.is-playing{opacity:1}
+/* Phones: the moving picture is painted onto a canvas laid over the video.
+   A canvas can't show player controls, so even if the phone tries to show
+   its own play/pause bar on the video, it stays hidden underneath. */
+.stage-canvas{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .8s}
+.stage-canvas.is-playing{opacity:1}
 /* Background only: never tappable, never shows player controls */
 .stage-media,.stage-media video{pointer-events:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .stage-media video::-webkit-media-controls,
@@ -845,7 +854,10 @@ if (heroVid) {
   heroVid.muted = true; heroVid.defaultMuted = true; heroVid.playsInline = true;
   heroVid.setAttribute("muted", ""); heroVid.controls = false;
   const touch = window.matchMedia("(hover: none), (pointer: coarse)").matches;
-  const hide = () => { try { heroVid.pause(); } catch (e) {} heroVid.style.display = "none"; };
+  const hide = () => { try { heroVid.pause(); } catch (e) {} heroVid.classList.remove("is-playing"); heroVid.style.display = "none"; };
+  heroVid.addEventListener("playing", () => heroVid.classList.add("is-playing"));
+  /* If the browser pauses it on its own, fade back to the still */
+  heroVid.addEventListener("pause", () => heroVid.classList.remove("is-playing"));
   const tryPlay = () => {
     if (!heroVid.paused) return;
     const p = heroVid.play();
@@ -856,6 +868,31 @@ if (heroVid) {
   /* If a browser ever tries to open it full screen, close that and fall back to the still */
   heroVid.addEventListener("webkitbeginfullscreen", () => { try { heroVid.webkitExitFullscreen(); } catch (e) {} hide(); });
   document.addEventListener("fullscreenchange", () => { if (document.fullscreenElement === heroVid) { document.exitFullscreen().catch(() => {}); hide(); } });
+  if (touch) {
+    const cv = document.createElement("canvas");
+    cv.className = "stage-canvas"; cv.setAttribute("aria-hidden", "true");
+    heroVid.after(cv);
+    const ctx = cv.getContext("2d");
+    const size = () => {
+      const r = Math.min(window.devicePixelRatio || 1, 2), box = cv.getBoundingClientRect();
+      cv.width = Math.round(box.width * r); cv.height = Math.round(box.height * r);
+    };
+    size(); window.addEventListener("resize", size);
+    /* Same framing as the video: cover the box, focused 22% from the top */
+    const draw = () => {
+      const vw = heroVid.videoWidth, vh = heroVid.videoHeight;
+      if (!vw || !cv.width) return false;
+      const k = Math.max(cv.width / vw, cv.height / vh), w = vw * k, h = vh * k;
+      ctx.drawImage(heroVid, (cv.width - w) / 2, (cv.height - h) * 0.22, w, h);
+      return true;
+    };
+    const loop = () => {
+      if (heroVid.style.display === "none") { cv.remove(); return; }
+      if (!heroVid.paused && heroVid.readyState >= 2) { try { if (draw()) cv.classList.add("is-playing"); } catch (e) {} }
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
   tryPlay();
   document.addEventListener("visibilitychange", () => { if (!document.hidden) tryPlay(); });
   if (!touch) {
