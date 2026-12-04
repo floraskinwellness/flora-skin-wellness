@@ -1,0 +1,64 @@
+# Builds one GitHub Pages site from two branches:
+#   main    -> /                  (the live site, www.floraskinwellness.com)
+#   staging -> /<STAGING_PATH>/   (preview for Jay; noindex, never in the sitemap)
+# STAGING_PATH is an optional repo secret holding a hard-to-guess folder name, so the
+# address isn't in this public file. Unset = "staging".
+name: Deploy Pages
+
+on:
+  push:
+    branches: [main, staging]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main, path: live }
+      - uses: actions/checkout@v4
+        with: { ref: staging, path: stage }
+
+      - name: Assemble site
+        env:
+          STAGE: ${{ secrets.STAGING_PATH || 'staging' }}
+        run: |
+          case "$STAGE" in *[!A-Za-z0-9_-]*) echo "::error::STAGING_PATH may only use letters, digits, - and _"; exit 1;; esac
+
+          # Live site: main, exactly as it is (CNAME, robots.txt and sitemap.xml included).
+          mkdir -p _site
+          cp -r live/. _site/
+          rm -rf _site/.git _site/.github _site/*.md
+
+          # Preview: staging, in its own folder.
+          mkdir -p "_site/$STAGE"
+          cp -r stage/. "_site/$STAGE/"
+          rm -rf "_site/$STAGE/.git" "_site/$STAGE/.github" "_site/$STAGE"/*.md \
+                 "_site/$STAGE/CNAME" "_site/$STAGE/robots.txt" "_site/$STAGE/sitemap.xml"
+          banner='<div id="preview-banner" style="position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:2147483647;background:#1e1e1e;color:#fbfbfa;font:12px/1.4 ui-monospace,Menlo,monospace;padding:8px 14px;border-radius:999px;box-shadow:0 2px 10px rgba(0,0,0,.25);white-space:nowrap">PREVIEW &middot; not the live site &middot; <a href="#" onclick="this.parentNode.remove();return false" style="color:#fbfbfa">hide</a></div>'
+          find "_site/$STAGE" -name '*.html' -print0 | while IFS= read -r -d '' f; do
+            # Root-relative links (href="/x", src="/x") point into the preview folder, not the live site.
+            sed -i -E "s#(href|src)=\"/([^/])#\1=\"/$STAGE/\2#g" "$f"
+            # Keep search engines out, and don't leak the preview address to sites it links to.
+            sed -i 's|<head>|<head>\n  <meta name="robots" content="noindex, nofollow">\n  <meta name="referrer" content="no-referrer">|' "$f"
+            BANNER="$banner" perl -0pi -e 's#</body>#$ENV{BANNER}\n</body>#' "$f"
+          done
+          touch _site/.nojekyll
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with: { retention-days: 1 }  # the bundle includes staging; keep it downloadable as briefly as possible
+      - id: deployment
+        uses: actions/deploy-pages@v4
